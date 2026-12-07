@@ -23,7 +23,6 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import kotlinx.coroutines.runBlocking
-import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
 open class Aniworld : MainAPI() {
@@ -40,64 +39,83 @@ open class Aniworld : MainAPI() {
     ): HomePageResponse {
         val document = app.get(mainUrl).document
 
-        val homePageLists = document.select("div.carousel").map { ele ->
-            val header = ele.selectFirst("h2")?.text() ?: return@map null
-
-            val items = ele.select("div.coverListItem").mapNotNull {
-                it.toSearchResult()
-            }
+        val homePageLists = document.select("ul.v2-shelf__track:has(a.v2-poster)").mapNotNull { shelf ->
+            val header = shelf.attr("aria-label").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val items = shelf.select("a.v2-poster").mapNotNull { it.toSearchResult() }
             HomePageList(header, items).takeIf { items.isNotEmpty() }
-        }.filterNotNull()
+        }
 
         return newHomePageResponse(homePageLists, hasNext = false)
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val resp = app.post(
-            "$mainUrl/ajax/search",
-            data = mapOf("keyword" to query),
-            referer = "$mainUrl/search",
+        val resp = app.get(
+            "$mainUrl/api/search/suggest",
+            params = mapOf("term" to query),
+            referer = "$mainUrl/",
             headers = mapOf(
-                "x-requested-with" to "XMLHttpRequest"
+                "x-requested-with" to "XMLHttpRequest",
+                "accept" to "application/json"
             )
         )
-        return resp.parsed<SearchResp>().filter {
-            !it.link.contains("episode-") && it.link.contains("/stream")
-        }.map {
-            newTvSeriesSearchResponse(
-                it.title?.replace(Regex("</?em>"), "") ?: "",
-                fixUrl(it.link),
-                TvType.TvSeries
-            )
+
+        return resp.parsed<SuggestResp>().shows.orEmpty().mapNotNull { show ->
+            val href = fixUrlNull(show.url) ?: return@mapNotNull null
+            val title = show.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val poster = show.poster?.takeIf { it.isNotBlank() }?.let {
+                if (it.startsWith("http") || it.startsWith("/")) fixUrlNull(it)
+                else "$mainUrl/media/images/channel/mobile/$it?format=jpg"
+            }
+
+            newTvSeriesSearchResponse(title, href, TvType.TvSeries) {
+                this.posterUrl = poster
+            }
         }
     }
 
     override suspend fun load(url: String): LoadResponse? {
         val document = app.get(url).document
 
-        val title = document.selectFirst("div.series-title span")?.text() ?: return null
-        val poster = fixUrlNull(document.selectFirst("div.seriesCoverBox img")?.attr("data-src"))
-        val tags = document.select("div.genres li a").map { it.text() }
-        val year = document.selectFirst("span[itemprop=startDate] a")?.text()?.toIntOrNull()
-        val description = document.select("p.seri_des").text()
-        val actors =
-            document.select("li:contains(Schauspieler:) ul li a").map { it.select("span").text() }
+        val title = document.selectFirst("h1.series-hero__title")?.text()?.trim() ?: return null
+        val poster = fixUrlNull(
+            document.selectFirst("div.series-hero__poster img")
+                ?.let { it.attr("data-src").ifBlank { it.attr("src") } }
+        )
+        val tags = document.select("div.series-hero__genres a.series-genre-tag")
+            .map { it.text().trim() }
+            .filter { it.isNotBlank() }
+        val year = document.selectFirst("p.series-hero__meta a[href^=/jahr/]")
+            ?.text()?.trim()?.toIntOrNull()
+        val description = document.selectFirst("span[data-desc-body]")?.text()?.trim()
+        val actors = document.select("li.series-group:contains(Besetzung:) a")
+            .map { it.text().trim() }
 
-        val episodes = document.select("div#stream > ul:first-child li").mapNotNull { ele ->
-            val seasonLink = ele.selectFirst("a") ?: return@mapNotNull null
-            val seasonNumber = seasonLink.text().toIntOrNull()
-            val seasonDocument = app.get(fixUrl(seasonLink.attr("href"))).document
+        val onclickRegex = Regex("""window\.location=['"]([^'"]+)['"]""")
 
-            seasonDocument.select("table.seasonEpisodesList tbody tr").map { eps ->
-                newEpisode(
-                    fixUrl(eps.selectFirst("a")?.attr("href") ?: return@map null),
-                ) {
-                    this.episode = eps.selectFirst("meta[itemprop=episodeNumber]")
-                        ?.attr("content")?.toIntOrNull()
-                    this.name = eps.selectFirst(".seasonEpisodeTitle")?.text()
+        val episodes = document.selectFirst("#season-nav")?.select("a[href]").orEmpty().mapNotNull { seasonLink ->
+            val seasonHref = seasonLink.attr("href").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val seasonNumber = seasonLink.attr("data-season-pill").toIntOrNull()
+                ?: seasonLink.text().trim().toIntOrNull()
+
+            val seasonDocument = if (seasonLink.hasClass("is-current")) {
+                document
+            } else {
+                app.get(fixUrl(seasonHref)).document
+            }
+
+            seasonDocument.select("table.episode-table tbody tr.episode-row:not(.upcoming)").mapNotNull { eps ->
+                val epPath = onclickRegex.find(eps.attr("onclick"))?.groupValues?.getOrNull(1)
+                    ?: return@mapNotNull null
+
+                newEpisode(fixUrl(epPath)) {
+                    this.episode = eps.selectFirst("th.episode-number-cell")
+                        ?.text()?.trim()?.toIntOrNull()
+                    this.name = eps.selectFirst(".episode-title-ger")?.text()?.trim()
+                        ?.takeIf { it.isNotBlank() }
+                        ?: eps.selectFirst(".episode-title-eng")?.text()?.trim()
                     this.season = seasonNumber
                 }
-            }.filterNotNull()
+            }
         }.flatten()
 
         return newTvSeriesLoadResponse(
@@ -111,7 +129,6 @@ open class Aniworld : MainAPI() {
             this.year = year
             this.plot = description
             this.tags = tags
-
             addActors(actors)
         }
     }
@@ -122,22 +139,33 @@ open class Aniworld : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val document = app.get(data).document
-        document.select("div.hosterSiteVideo ul li").map {
+        val response = app.get(data)
+        val document = response.document
+        val cookies = response.cookies
+
+        document.select("#episode-links button.link-box[data-play-url]").map {
             Triple(
-                it.attr("data-lang-key"),
-                it.attr("data-link-target"),
-                it.select("h4").text()
+                it.attr("data-play-url"),
+                it.attr("data-provider-name").ifBlank { it.text().trim() },
+                it.attr("data-language-label")
             )
-        }.amap {
-            val redirectUrl = app.get(fixUrl(it.second)).url
-            val lang = it.first.getLanguage(document)
-            val name = "${it.third} [${lang}]"
+        }.amap { (playUrl, provider, langLabel) ->
+            val redirectResp = app.get(
+                fixUrl(playUrl),
+                referer = data,
+                cookies = cookies,
+                allowRedirects = false
+            )
+            val rawRedirect = redirectResp.headers["location"]?.takeIf { it.isNotBlank() }
+                ?: redirectResp.document.selectFirst("a[href]")?.attr("href")?.takeIf { it.isNotBlank() }
+                ?: redirectResp.url
+            val redirectUrl = fixUrl(rawRedirect)
+            val name = if (langLabel.isNotBlank()) "$provider [$langLabel]" else provider
 
             loadExtractor(redirectUrl, data, subtitleCallback) { link ->
                 val linkWithFixedName = runBlocking {
                     newExtractorLink(
-                        source = it.third,
+                        source = name,
                         name = name,
                         url = link.url
                     ) {
@@ -156,24 +184,27 @@ open class Aniworld : MainAPI() {
     }
 
     private fun Element.toSearchResult(): TvSeriesSearchResponse? {
-        val href = fixUrlNull(this.selectFirst("a")?.attr("href")) ?: return null
-        val title = this.selectFirst("h3")?.text() ?: return null
-        val posterUrl = fixUrlNull(this.selectFirst("img")?.attr("data-src"))
+        val href = fixUrlNull(this.attr("href")) ?: return null
+        val titleEl = this.selectFirst(".v2-poster__title")
+        val title = titleEl?.attr("title")?.takeIf { it.isNotBlank() }
+            ?: titleEl?.text()?.trim()
+            ?: return null
+        val posterUrl = fixUrlNull(
+            this.selectFirst("img")?.let { it.attr("data-src").ifBlank { it.attr("src") } }
+        )
 
         return newTvSeriesSearchResponse(title, href, TvType.TvSeries) {
             this.posterUrl = posterUrl
         }
     }
 
-    private fun String.getLanguage(document: Document): String? {
-        return document.selectFirst("div.changeLanguageBox img[data-lang-key=$this]")
-            ?.attr("title")?.removePrefix("mit")?.trim()
-    }
+    private data class SuggestResp(
+        @JsonProperty("shows") val shows: List<SuggestShow>? = null
+    )
 
-    private class SearchResp: ArrayList<SearchItem>()
-
-    private data class SearchItem(
-        @JsonProperty("link") val link: String,
-        @JsonProperty("title") val title: String? = null,
+    private data class SuggestShow(
+        @JsonProperty("name") val name: String? = null,
+        @JsonProperty("url") val url: String? = null,
+        @JsonProperty("poster") val poster: String? = null
     )
 }
