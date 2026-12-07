@@ -60,7 +60,7 @@ open class Aniworld : MainAPI() {
         )
 
         return resp.parsed<SuggestResp>().shows.orEmpty().mapNotNull { show ->
-            val href = fixUrlNull(show.url) ?: return@mapNotNull null
+            val href = fixUrlNull(show.url)?.let { toLegacyIdUrl(it) } ?: return@mapNotNull null
             val title = show.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val poster = show.poster?.takeIf { it.isNotBlank() }?.let {
                 if (it.startsWith("http") || it.startsWith("/")) fixUrlNull(it)
@@ -120,7 +120,7 @@ open class Aniworld : MainAPI() {
 
         return newTvSeriesLoadResponse(
             title,
-            url,
+            toLegacyIdUrl(url),
             TvType.TvSeries,
             episodes
         ) {
@@ -184,7 +184,7 @@ open class Aniworld : MainAPI() {
     }
 
     private fun Element.toSearchResult(): TvSeriesSearchResponse? {
-        val href = fixUrlNull(this.attr("href")) ?: return null
+        val href = fixUrlNull(this.attr("href"))?.let { toLegacyIdUrl(it) } ?: return null
         val titleEl = this.selectFirst(".v2-poster__title")
         val title = titleEl?.attr("title")?.takeIf { it.isNotBlank() }
             ?: titleEl?.text()?.trim()
@@ -197,6 +197,13 @@ open class Aniworld : MainAPI() {
             this.posterUrl = posterUrl
         }
     }
+
+    private fun toLegacyIdUrl(url: String): String =
+        if (url.contains("/anime/") && !url.contains("/anime/stream/")) {
+            url.replaceFirst("/anime/", "/anime/stream/")
+        } else {
+            url
+        }
 
     private data class SuggestResp(
         @JsonProperty("shows") val shows: List<SuggestShow>? = null
