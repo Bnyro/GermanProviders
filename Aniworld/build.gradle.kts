@@ -7,7 +7,7 @@ cloudstream {
     // All of these properties are optional, you can safely remove them
 
     description = "Animes online ansehen und streamen"
-    authors = listOf("Hexated", "Bnyro" "womot")
+    authors = listOf("Hexated", "Bnyro", "womot")
 
     /**
      * Status int as the following:
