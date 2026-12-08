@@ -1,4 +1,3 @@
-
 package com.bnyro
 
 import com.lagradost.cloudstream3.HomePageList
@@ -25,6 +24,14 @@ import com.lagradost.cloudstream3.utils.newExtractorLink
 import kotlinx.coroutines.runBlocking
 import org.jsoup.nodes.Element
 
+class Aniworld: Serienstream() {
+    override var mainUrl = "https://aniworld.to"
+    override var name = "Aniworld"
+    override val supportedTypes = setOf(TvType.Anime)
+
+    override val popularPageUrl = "$mainUrl/beliebte-animes"
+}
+
 open class Serienstream : MainAPI() {
     override var mainUrl = "https://serienstream.to"
     override var name = "Serienstream"
@@ -32,15 +39,16 @@ open class Serienstream : MainAPI() {
 
     override val hasMainPage = true
     override var lang = "de"
+    open val popularPageUrl = "$mainUrl/beliebte-serien"
 
     override suspend fun getMainPage(
         page: Int,
         request: MainPageRequest
     ): HomePageResponse {
-        val document = app.get("$mainUrl/beliebte-serien").document
+        val document = app.get(popularPageUrl).document
 
-        val homePageLists = document.select(".popular-page > div").map { elem ->
-            val header = elem.selectFirst("div > h2")?.text() ?: return@map null
+        val homePageLists = document.select(".popular-page > div, .popular-page > section").map { elem ->
+            val header = elem.selectFirst("div > h2, div > h3")?.text() ?: return@map null
 
             val items = elem.select("a.show-card").mapNotNull {
                 it.toSearchResult()
@@ -58,7 +66,7 @@ open class Serienstream : MainAPI() {
             referer = "$mainUrl/suche",
         ).document
 
-        return resp.select(".results-group .card").mapNotNull {
+        return resp.select(".results-group .card, .search-block .card").mapNotNull {
             it.toSearchResult()
         }
     }
@@ -121,7 +129,7 @@ open class Serienstream : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         val document = app.get(data).document
-        document.select(".link-wrapper > button").amap {
+        document.select("button[data-play-url]").amap {
             val streamUrl = fixUrl(it.attr("data-play-url"))
             val source = it.attr("data-provider-name")
             val language = it.attr("data-language-label")
@@ -151,12 +159,12 @@ open class Serienstream : MainAPI() {
     private fun Element.toSearchResult(): SearchResponse? {
         val href = fixUrlNull(this.selectFirst("a")?.attr("href")) ?: return null
         val title = this.selectFirst("img")?.attr("alt") ?: return null
-        val posterUrl = fixUrlNull(this.selectFirst("img")?.let {
-            it.attr("data-src").ifEmpty { it.attr("src") }
-        })
+        val posterUrl = this.selectFirst("img")?.attr("data-src")?.ifEmpty {
+            this.selectFirst("img")?.attr("src")
+        }
 
         return newTvSeriesSearchResponse(title, href, TvType.TvSeries) {
-            this.posterUrl = posterUrl
+            this.posterUrl = fixUrlNull(posterUrl)
         }
     }
 }
