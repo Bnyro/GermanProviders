@@ -78,11 +78,11 @@ open class KinoKing : MainAPI() {
     }
 
     override suspend fun load(url: String): LoadResponse? {
-        val response = app.get(url).document
+        val response = app.get(url)
         val tmdbId = url.toHttpUrl().queryParameter("id")
 
         if (url.contains("movie.php")) {
-            val doc = response.select("main")
+            val doc = response.document.select("main")
 
             val title = doc.selectFirst("h1")?.text() ?: return null
             val plot = doc.select("> div:last-child > p").text()
@@ -98,10 +98,9 @@ open class KinoKing : MainAPI() {
                         hours * 60 + minutes
                     }.getOrNull()
                 }
-            val links = doc.select("a")
-                .map { it.attr("href") }
-                .filter { it.startsWith("?id=") }
-                .map { queryArgs -> "${url.substringBefore("?")}$queryArgs" }
+            val serversString = response.text.substringAfter("const SERVERS = ").substringBefore(";\n")
+            val links = AppUtils.parseJson<Servers>(serversString)
+                .flatMap { it.mirrors }
 
             return newMovieLoadResponse(
                 title,
@@ -116,7 +115,7 @@ open class KinoKing : MainAPI() {
                 addTMDbId(tmdbId)
             }
         } else {
-            val metaInfo = response.select("section.bento-card")
+            val metaInfo = response.document.select("section.bento-card")
             val title = metaInfo.select("h2").text()
             val plot = metaInfo.select("p").text()
             val poster = metaInfo.selectFirst("img")?.attr("src")
@@ -125,7 +124,7 @@ open class KinoKing : MainAPI() {
                 .mapNotNull { it.text().trim().toIntOrNull() }
                 .firstOrNull { it > 1900 }
 
-            val script = response.select("script").last()!!.data()
+            val script = response.document.select("script").last()!!.data()
             val allEpisodesData = script.substringAfter("const allEpisodesData = ")
                 .substringBefore("\n")
                 .substringBeforeLast(";")
@@ -170,18 +169,7 @@ open class KinoKing : MainAPI() {
         val links = AppUtils.parseJson<Links>(data)
 
         links.amap { link ->
-            if (link.startsWith(mainUrl)) { // movies
-                val script = app.get(link).document.select("script").last() ?: return@amap
-
-                val iframeCode =
-                    script.data().substringAfter("target.innerHTML = `").substringBefore("`")
-                val iframe = Jsoup.parse(iframeCode)
-
-                val streamLink = iframe.select("iframe").attr("src")
-                loadExtractor(streamLink, subtitleCallback, callback)
-            } else { // series
-                loadExtractor(link, subtitleCallback, callback)
-            }
+            loadExtractor(link, subtitleCallback, callback)
         }
 
         return links.isNotEmpty()
@@ -189,6 +177,11 @@ open class KinoKing : MainAPI() {
 
     typealias Links = List<String>
 
+    typealias Servers = List<Server>
+    data class Server(
+        val name: String,
+        val mirrors: List<String>
+    )
 
     typealias KinoEpisodeList = List<KinoEpisode>
     data class KinoEpisode(
