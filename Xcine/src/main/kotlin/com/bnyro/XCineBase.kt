@@ -22,7 +22,7 @@ import com.lagradost.cloudstream3.utils.AppUtils.parseJson
 import com.lagradost.cloudstream3.utils.AppUtils.toJson
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.loadExtractor
-import java.net.URL
+import java.net.URI
 
 abstract class XCineBase : MainAPI() {
     override var name = "XCine"
@@ -131,12 +131,10 @@ abstract class XCineBase : MainAPI() {
 
         val posterUrl = getImageUrl(res.backdropPath ?: res.posterPath)
         return if (res.tv == 1) {
-            val episodes = res.streams?.groupBy { it.e }?.mapNotNull { eps ->
-                val loadData = LoadData(eps.value.mapNotNull { it.stream }).toJson()
-
-                newEpisode(loadData) {
-                    this.episode = eps.key
-                    this.name = eps.value.firstOrNull()?.eTitle
+            val episodes = res.streams?.groupBy { it.e }?.mapNotNull { (index, episode) ->
+                newEpisode(episode.toJson()) {
+                    this.episode = index?.plus(1)
+                    this.name = episode.firstOrNull()?.eTitle
                 }
             }.orEmpty()
 
@@ -159,7 +157,7 @@ abstract class XCineBase : MainAPI() {
                 res.title ?: return null,
                 requestUrl,
                 TvType.Movie,
-                LoadData(res.streams?.mapNotNull { it.stream }.orEmpty()).toJson()
+                res.streams.orEmpty().toJson()
             ) {
                 this.posterUrl = posterUrl
                 this.year = res.year
@@ -178,20 +176,20 @@ abstract class XCineBase : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val loadData = parseJson<LoadData>(data)
+        val loadData = parseJson<StreamsList>(data)
 
-        // only take the first 3 links, and 2 random links, per provider
+        // only take the first 5 links per provider, starting with the newest
         // otherwise loading times increase a lot because XCine frequently
         // returns more than 400 stream links per video
-        val links = loadData.links.groupBy {
-            URL(it).host
+        val links = loadData.groupBy {
+            runCatching { URI.create(it.stream.orEmpty()) }.getOrNull()?.host
         }.flatMap { (_, group) ->
-            group.take(3) + group.drop(3).shuffled().take(2)
+            group.sortedByDescending { it.added }.take(5)
         }
 
         links.amap { link ->
             loadExtractor(
-                link,
+                link.stream!!,
                 "$mainUrl/",
                 subtitleCallback,
                 callback
@@ -205,15 +203,14 @@ abstract class XCineBase : MainAPI() {
         val id: String? = null,
     )
 
-    data class LoadData(
-        val links: List<String>
-    )
+    typealias StreamsList = List<Streams>
 
     data class Streams(
         @JsonProperty("_id") val id: String? = null,
         @JsonProperty("stream") val stream: String? = null,
         @JsonProperty("e") val e: Int? = null,
         @JsonProperty("e_title") val eTitle: String? = null,
+        @JsonProperty("added") val added: String? = null,
     )
 
     data class MediaDetail(
