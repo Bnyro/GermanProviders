@@ -23,7 +23,6 @@ import com.lagradost.cloudstream3.utils.AppUtils
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.loadExtractor
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 
 open class KinoKing : MainAPI() {
@@ -34,7 +33,11 @@ open class KinoKing : MainAPI() {
     override var lang = "de"
     override val hasMainPage: Boolean = true
 
+    private val linkProviders = arrayOf("huhu", "fp", "aw", "kk")
+
     private val DURATION_REGEX = Regex("""^(?:(\d)H )?(\d{1,2})M$""")
+    private val IMDB_ID_REGEX = Regex("const imdbId = '(.*)';")
+    private val TMDB_ID_REGEX = Regex("const TMDB_SERIES_ID = '(.*)';")
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val response = app.get("$mainUrl/index.php").document
@@ -79,7 +82,7 @@ open class KinoKing : MainAPI() {
 
     override suspend fun load(url: String): LoadResponse? {
         val response = app.get(url)
-        val tmdbId = url.toHttpUrl().queryParameter("id")
+        val id = url.toHttpUrl().queryParameter("id")
 
         if (url.contains("movie.php")) {
             val doc = response.document.select("main")
@@ -112,7 +115,7 @@ open class KinoKing : MainAPI() {
                 this.posterUrl = poster
                 this.year = year
                 this.duration = duration
-                addTMDbId(tmdbId)
+                addTMDbId(id)
             }
         } else {
             val metaInfo = response.document.select("section.bento-card")
@@ -130,15 +133,20 @@ open class KinoKing : MainAPI() {
                 .substringBeforeLast(";")
                 .let { AppUtils.parseJson<KinoEpisodeList>(it) }
 
-            fun String.fixUrl() = this.replace("\\/", "/")
+            val imdbId = IMDB_ID_REGEX.find(response.text)?.groupValues?.getOrNull(1)
+            val tmdbId = TMDB_ID_REGEX.find(response.text)?.groupValues?.getOrNull(1)
 
             val episodes = allEpisodesData.map { episode ->
-                val links = episode.videoLinks.orEmpty().split(",").map { it.fixUrl() }
-                newEpisode(links) {
+                // only contains the first link since the recent website update
+                // val links = episode.videoLinks.orEmpty().split(",").map { it.fixUrl() }
+
+                val episodeNumber = episode.episodeNumber.toInt()
+                val seasonNumber = episode.seasonNumber.toInt()
+                newEpisode("$mainUrl/series.php?imdb=$imdbId&tmdb=$tmdbId&title=$title&s=$seasonNumber&e=$episodeNumber") {
                     name = episode.name
                     description = episode.overview
-                    this.episode = episode.episodeNumber.toInt()
-                    this.season = episode.seasonNumber.toInt()
+                    this.episode = episodeNumber
+                    this.season = seasonNumber
                     this.posterUrl = episode.stillPath?.fixUrl()?.let { "$tmdbImageUrl${it}" }
                     this.runTime = episode.runtime.toInt()
                     this.score = Score.from(episode.voteAverage?.toFloatOrNull(), 10)
@@ -166,7 +174,18 @@ open class KinoKing : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val links = AppUtils.parseJson<Links>(data)
+        // movies: we get a list of links from the load response
+        // series: we have to load them via an extra JSON request first
+        val links = AppUtils.tryParseJson<Links>(data) ?: run {
+            linkProviders.toList().amap { provider ->
+                val url = "$data&ajax_${provider}_links=1"
+                val links = runCatching {
+                    app.get(url).let { AppUtils.parseJson<LinksResponse>(it.text) }
+                }.getOrNull()
+
+                links.orEmpty().flatMap { it.urls }
+            }
+        }.flatten().map { it.fixUrl() }
 
         links.amap { link ->
             loadExtractor(link, subtitleCallback, callback)
@@ -174,6 +193,8 @@ open class KinoKing : MainAPI() {
 
         return links.isNotEmpty()
     }
+
+    private fun String.fixUrl() = this.replace("\\/", "/")
 
     typealias Links = List<String>
 
@@ -208,4 +229,7 @@ open class KinoKing : MainAPI() {
         @JsonProperty("link_count")
         val linkCount: Long,
     )
+
+    typealias LinksResponse = List<LinkGroup>
+    data class LinkGroup(val host: String, val urls: List<String>)
 }
